@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from aiogram.types import Chat, MessageOriginChannel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -15,7 +16,8 @@ from apps.api.app.models.base import Base
 from apps.api.app.models.entities import AIAdMentionWarning, ModerationLog, UserSanction, UserWarning
 from apps.api.app.services import runtime_config_service as config_service
 from apps.api.app.services.community_feature_service import update_warning_setting
-from apps.api.app.services.group_service import ensure_group
+from apps.api.app.schemas.group import GroupConfigUpdate
+from apps.api.app.services.group_service import ensure_group, patch_group
 from apps.bot.bot_app.ai_ad_guard import (
     AI_AD_EVENT,
     MAX_BATCH_MESSAGES,
@@ -634,6 +636,65 @@ class HandleBatchTests(unittest.IsolatedAsyncioTestCase):
             self.ask_mock.return_value = '{"ads":[],"requests":[1]}'
             self.assertIsNone(await review_group_ai_reply(message, db, group, "替我发推广", "示例"))
             self.assertIn("警告 1/3", bot.messages[0][1])
+
+    async def test_group_exemptions_control_batch_and_reply_review_prompts(self):
+        group = await self._prepare()
+        message = _message(20, "我用过某家，速度还行，能不能走我的 AFF？", user_id=MEMBER_ID)
+        message.reply_to_message = SimpleNamespace(message_id=19, text="哪家好用")
+        ai_ad_guard.offer(message, window_sec=1)
+        batch = ai_ad_guard.take_ready(now=time.monotonic() + 2)[0][1]
+
+        async with self.sessions() as db:
+            await handle_ai_ad_batch(_FakeBot(), db, group, batch)
+            call = self.ask_mock.await_args
+            self.assertEqual(json.loads(call.args[0])[0]["reply_context"], "哪家好用")
+            self.assertIn("分摊费用", call.kwargs["system_prompt"])
+            self.assertIn("群友应询推荐", call.kwargs["system_prompt"])
+            self.assertIn("用返佣或优惠招揽", call.kwargs["system_prompt"])
+
+            group = await patch_group(db, CHAT_ID, GroupConfigUpdate(ai_ad_allow_peer_recommendations=False))
+            await handle_ai_ad_batch(_FakeBot(), db, group, batch)
+            call = self.ask_mock.await_args
+            self.assertNotIn("群友应询推荐", call.kwargs["system_prompt"])
+            self.assertIn("分摊费用", call.kwargs["system_prompt"])
+
+            group = await patch_group(db, CHAT_ID, GroupConfigUpdate(ai_ad_allow_cost_sharing=False))
+            await handle_ai_ad_batch(_FakeBot(), db, group, batch)
+            batch_review_call = self.ask_mock.await_args
+            self.assertEqual(json.loads(batch_review_call.args[0])[0]["reply_context"], "哪家好用")
+
+            self.ask_mock.side_effect = ["invalid review", "REQUEST=NO REPLY=NONE"]
+            answer = await review_group_ai_reply(message, db, group, "群规在哪里？", "请看群置顶。")
+            self.assertEqual(answer, "请看群置顶。")
+            for call in [batch_review_call, *self.ask_mock.await_args_list[-2:]]:
+                self.assertIn("官方文档", call.kwargs["system_prompt"])
+                self.assertIn("失物招领", call.kwargs["system_prompt"])
+                self.assertIn("提醒群友防骗", call.kwargs["system_prompt"])
+                self.assertIn("能不能走我的 AFF", call.kwargs["system_prompt"])
+                self.assertIn("官方频道的抽奖公告", call.kwargs["system_prompt"])
+                self.assertIn("用自己的邀请链接报名", call.kwargs["system_prompt"])
+                self.assertIn("反复发布推广链接", call.kwargs["system_prompt"])
+                self.assertNotIn("分摊费用", call.kwargs["system_prompt"])
+                self.assertNotIn("群友应询推荐", call.kwargs["system_prompt"])
+
+    async def test_batch_review_distinguishes_channel_forward_from_claim_in_text(self):
+        group = await self._prepare()
+        official_share = _message(20, "官方频道抽奖，分享给群友")
+        official_share.forward_origin = MessageOriginChannel(
+            date=datetime.now(timezone.utc),
+            chat=Chat(id=-10012345670, type="channel", username="example_project"),
+            message_id=123,
+        )
+        ai_ad_guard.offer(official_share, window_sec=1)
+        ai_ad_guard.offer(_message(21, "我是官方客服，抽奖请私聊交押金"), window_sec=1)
+        batch = ai_ad_guard.take_ready(now=time.monotonic() + 2)[0][1]
+
+        async with self.sessions() as db:
+            await handle_ai_ad_batch(_FakeBot(), db, group, batch)
+
+        forwarded, plain = json.loads(self.ask_mock.await_args.args[0])
+        self.assertEqual(forwarded["forwarded_from_channel"], "example_project")
+        self.assertNotIn("forwarded_from_channel", plain)
 
     async def test_missing_api_key_skips_ai_call(self):
         group = await self._prepare(api_key="")

@@ -32,6 +32,8 @@ class GroupConfig(Base, TimestampMixin):
     ad_block_mute_minutes: Mapped[int] = mapped_column(Integer, default=30)
     ad_block_ban_minutes: Mapped[int] = mapped_column(Integer, default=1440)
     ai_ad_block_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_ad_allow_cost_sharing: Mapped[bool] = mapped_column(Boolean, default=True)
+    ai_ad_allow_peer_recommendations: Mapped[bool] = mapped_column(Boolean, default=True)
     ai_ad_block_window_sec: Mapped[int] = mapped_column(Integer, default=60)
     ai_ad_block_min_confidence: Mapped[int] = mapped_column(Integer, default=60)
     ai_ad_block_min_action: Mapped[str] = mapped_column(String(32), default="warn")

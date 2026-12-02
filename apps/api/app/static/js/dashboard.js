@@ -186,6 +186,8 @@ const gsAdBlockKickMinutes = document.getElementById("gs-ad-block-kick-minutes")
 const gsAdBlockMuteMinutes = document.getElementById("gs-ad-block-mute-minutes");
 const gsAdBlockBanMinutes = document.getElementById("gs-ad-block-ban-minutes");
 const gsAiAdBlock = document.getElementById("gs-ai-ad-block");
+const gsAiAdAllowCostSharing = document.getElementById("gs-ai-ad-allow-cost-sharing");
+const gsAiAdAllowPeerRecommendations = document.getElementById("gs-ai-ad-allow-peer-recommendations");
 const gsAiAdBlockWindowSec = document.getElementById("gs-ai-ad-block-window-sec");
 const gsAiAdBlockHighConfidence = document.getElementById("gs-ai-ad-block-high-confidence");
 const gsAiAdBlockHighAction = document.getElementById("gs-ai-ad-block-high-action");
@@ -809,7 +811,7 @@ function renderMemberEvents(items) {
         <td>${escapeHtml(groupText)}</td>
         <td>${escapeHtml(toEventLabel(item.event_type))}</td>
         <td>${escapeHtml(userText)}</td>
-        <td>${escapeHtml(item.detail || "")}</td>
+        <td>${renderLogDetail(item)}</td>
       </tr>`;
     })
     .join("");
@@ -832,11 +834,107 @@ function parseLogDetail(detail) {
   return result;
 }
 
+const logReasonLabels = new Map([
+  ["ai_ad_block", "event_ai_ad_block"],
+  ["ai_ad_request_limit", "log_ad_request_limit"],
+  ["ad_block", "ad_block"],
+  ["keyword_filter", "keyword_filter"],
+  ["anti_spam", "anti_spam"],
+  ["join_verify_failed", "event_join_verify_failed"],
+  ["join_verify_timeout", "event_join_verify_timeout"],
+  ["warn_limit", "log_warning_limit"],
+  ["manual_mute", "event_manual_mute"],
+]);
+
+function formatLogReason(reason) {
+  const [code, ...parts] = reason.split(":");
+  const label = logReasonLabels.get(code);
+  if (!label) return reason;
+  const detail = parts.join(":");
+  const mention = /^(?:(.+):)?mentioned_by:(-?\d+)$/.exec(detail);
+  if (mention && code === "ad_block") {
+    const keyword = mention[1] ? ` · ${mention[1]}` : "";
+    return `${t(label)}${keyword} · ${t("log_mentioned_by")} ${mention[2]}`;
+  }
+  return detail ? `${t(label)} · ${detail}` : t(label);
+}
+
+function formatLogAction(action) {
+  if (action === "warn") return t("ai_ad_action_warn");
+  return t(`action_${action}`, action);
+}
+
+function formatLogMinutes(minutes) {
+  return `${minutes} ${t("keyword_minutes_unit")}`;
+}
+
+function formatLogDetail(eventType, detail) {
+  switch (eventType) {
+    case "ai_ad_block": {
+      const match = /^conf=(\d+);action=(\w+)(?:;([\s\S]*))?$/.exec(detail);
+      if (!match) break;
+      const [, confidence, action, reason] = match;
+      return [
+        `${t("log_confidence")} ${confidence}%`,
+        `${t("policy_action")}：${formatLogAction(action)}`,
+        reason,
+      ].filter(Boolean).join(" · ");
+    }
+    case "user_kicked":
+    case "user_banned":
+    case "user_muted": {
+      const match = /^(.+):(\d+)m$/.exec(detail);
+      if (match) return `${formatLogReason(match[1])} · ${formatLogMinutes(match[2])}`;
+      break;
+    }
+    case "join_verify_passed": {
+      if (detail === "button") return t("log_verify_button");
+      if (detail === "ok") return t("log_verify_answer");
+      const match = /^admin:(-?\d+)$/.exec(detail);
+      if (match) return `${t("log_verify_approved")} · ${t("log_operator")} ${match[1]}`;
+      break;
+    }
+    case "join_verify_failed": {
+      const match = /^admin_remove:(-?\d+)$/.exec(detail);
+      if (match) return `${t("action_kick")} · ${t("log_operator")} ${match[1]}`;
+      break;
+    }
+    case "join_verify_timeout": {
+      const match = /^join verification timed out, action=(\w+)$/.exec(detail);
+      if (match) return `${t("policy_action")}：${formatLogAction(match[1])}`;
+      break;
+    }
+    case "group_registered": {
+      const match = /^bot_status=(?:ChatMemberStatus\.)?(\w+)$/.exec(detail);
+      if (match) return `${t("log_bot_status")}：${t(`log_bot_status_${match[1].toLowerCase()}`, match[1])}`;
+      break;
+    }
+    case "manual_unban":
+      if (detail === "web_admin") return t("log_source_dashboard");
+      // Fall through to the command audit format.
+    case "manual_ban":
+    case "manual_kick":
+    case "manual_mute":
+    case "manual_unmute": {
+      const match = /^target=(-?\d+)(?:, minutes=(\d+))?$/.exec(detail);
+      if (!match) break;
+      const target = `${t("log_target_user")} ${match[1]}`;
+      return match[2] ? `${target} · ${formatLogMinutes(match[2])}` : target;
+    }
+    case "auto_recover":
+      return formatLogReason(detail);
+    case "warned":
+      if (detail === "ai_ad_block") return formatLogReason(detail);
+      break;
+  }
+  return detail;
+}
+
 function renderLogDetail(item) {
   const detail = item.detail || "";
   if (item.event_type === "message_blocked") {
     const parsed = parseLogDetail(detail);
-    const reason = parsed.reason || parsed.raw;
+    const reason = formatLogReason(parsed.reason || parsed.raw);
     const lines = [`<div class="log-detail-line"><strong>${escapeHtml(t("log_action_blocked", "Blocked"))}</strong>${reason ? `: ${escapeHtml(reason)}` : ""}</div>`];
     if (parsed.message) {
       lines.push(`<div class="log-message-text">${escapeHtml(parsed.message)}</div>`);
@@ -844,12 +942,13 @@ function renderLogDetail(item) {
     return lines.join("");
   }
   if (item.event_type === "lock_deleted") {
-    return `<div class="log-detail-line"><strong>${escapeHtml(t("log_action_deleted", "Deleted"))}</strong>${detail ? `: ${escapeHtml(detail)}` : ""}</div>`;
+    const rules = detail.split(",").map((rule) => t(`lock_${rule.trim()}`, rule)).join(" · ");
+    return `<div class="log-detail-line"><strong>${escapeHtml(t("log_action_deleted", "Deleted"))}</strong>${rules ? `: ${escapeHtml(rules)}` : ""}</div>`;
   }
   if (item.event_type === "auto_reply_triggered") {
     return detail ? `<div class="log-detail-line"><strong>${escapeHtml(t("auto_reply_keyword", "Trigger keyword"))}</strong>: ${escapeHtml(detail)}</div>` : "";
   }
-  return escapeHtml(detail);
+  return escapeHtml(formatLogDetail(item.event_type, detail));
 }
 
 function renderModerationLogs(items) {
@@ -1347,6 +1446,10 @@ function applyGroupSettings(chatIdValue) {
   if (gsAdBlockMuteMinutes) gsAdBlockMuteMinutes.value = String(Number(config.ad_block_mute_minutes || 30));
   if (gsAdBlockBanMinutes) gsAdBlockBanMinutes.value = String(Number(config.ad_block_ban_minutes || 1440));
   if (gsAiAdBlock) gsAiAdBlock.checked = Boolean(config.ai_ad_block_enabled);
+  if (gsAiAdAllowCostSharing) gsAiAdAllowCostSharing.checked = config.ai_ad_allow_cost_sharing !== false;
+  if (gsAiAdAllowPeerRecommendations) {
+    gsAiAdAllowPeerRecommendations.checked = config.ai_ad_allow_peer_recommendations !== false;
+  }
   if (gsAiAdBlockWindowSec) gsAiAdBlockWindowSec.value = String(Number(config.ai_ad_block_window_sec || 60));
   if (gsAiAdBlockHighConfidence) gsAiAdBlockHighConfidence.value = String(Number(config.ai_ad_block_high_confidence ?? 90));
   if (gsAiAdBlockHighAction) gsAiAdBlockHighAction.value = config.ai_ad_block_high_action || "ban";
@@ -1438,6 +1541,8 @@ async function saveGroupSettings() {
     ad_block_mute_minutes: Number(gsAdBlockMuteMinutes?.value || 30),
     ad_block_ban_minutes: Number(gsAdBlockBanMinutes?.value || 1440),
     ai_ad_block_enabled: Boolean(gsAiAdBlock?.checked),
+    ai_ad_allow_cost_sharing: gsAiAdAllowCostSharing?.checked ?? true,
+    ai_ad_allow_peer_recommendations: gsAiAdAllowPeerRecommendations?.checked ?? true,
     ai_ad_block_window_sec: Number(gsAiAdBlockWindowSec?.value || 60),
     ai_ad_block_high_confidence: Number(gsAiAdBlockHighConfidence?.value ?? 90),
     ai_ad_block_high_action: gsAiAdBlockHighAction?.value || "ban",

@@ -29,6 +29,8 @@ class GroupConfigBase(BaseModel):
     ad_block_mute_minutes: int = Field(default=30, ge=1, le=10080)
     ad_block_ban_minutes: int = Field(default=1440, ge=1, le=10080)
     ai_ad_block_enabled: bool = False
+    ai_ad_allow_cost_sharing: bool = True
+    ai_ad_allow_peer_recommendations: bool = True
     ai_ad_block_window_sec: int = Field(default=60, ge=1, le=60)
     ai_ad_block_min_confidence: int = Field(default=60, ge=0, le=100)
     ai_ad_block_min_action: AIAdAction = "warn"
@@ -74,6 +76,8 @@ class GroupConfigUpdate(BaseModel):
     ad_block_mute_minutes: int | None = Field(default=None, ge=1, le=10080)
     ad_block_ban_minutes: int | None = Field(default=None, ge=1, le=10080)
     ai_ad_block_enabled: bool | None = None
+    ai_ad_allow_cost_sharing: bool = True
+    ai_ad_allow_peer_recommendations: bool = True
     ai_ad_block_window_sec: int | None = Field(default=None, ge=1, le=60)
     ai_ad_block_min_confidence: int | None = Field(default=None, ge=0, le=100)
     ai_ad_block_min_action: AIAdAction | None = None
